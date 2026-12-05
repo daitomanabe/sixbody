@@ -1,0 +1,8 @@
+/SIXBODY_RnD_bundle.zip
+/build/
+/.DS_Store
+/.env
+/.env.*
+/__pycache__/
+*.wav
+*.f32

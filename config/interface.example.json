@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "backend": "simulation",
+  "hardware_enabled": false,
+  "armed": false,
+  "sample_rate": 48000,
+  "block_frames": 256,
+  "logical_channels": ["LW1", "LW2", "LT", "RT", "RW1", "RW2"],
+  "hardware_profile": null,
+  "physical_channel_map": null,
+  "safety_limits": null,
+  "require_verified_profile": true,
+  "require_telemetry": true,
+  "fail_closed": true,
+  "master_mute": true,
+  "osc_bind": "127.0.0.1",
+  "osc_port": 9000
+}
