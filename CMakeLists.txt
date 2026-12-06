@@ -6,7 +6,11 @@ target_include_directories(sixbody_dsp PUBLIC dsp)
 target_compile_features(sixbody_dsp PUBLIC cxx_std_20)
 set_target_properties(sixbody_dsp PROPERTIES CXX_EXTENSIONS OFF)
 
-add_executable(sixbody-sim backends/simulator/main.cpp backends/simulator/pcm.cpp)
+add_executable(sixbody-sim
+    backends/simulator/main.cpp
+    backends/simulator/pcm.cpp
+    backends/simulator/render.cpp
+)
 target_link_libraries(sixbody-sim PRIVATE sixbody_dsp)
 set_target_properties(sixbody-sim PROPERTIES CXX_EXTENSIONS OFF)
 

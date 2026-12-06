@@ -1,5 +1,6 @@
 /SIXBODY_RnD_bundle.zip
 /build/
+/.build/
 /.DS_Store
 /.env
 /.env.*

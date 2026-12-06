@@ -3,9 +3,20 @@ MacBook Physical Audio Interface / R&D Bundle v0.1
 
 MacBookの6個の内蔵振動板を独立した音響・機械振動アクチュエータとして扱う研究開発。標準6chオーディオデバイスを入口に、音響計測、位相制御、指向性制御、筐体振動、保護を統合する。
 
-現在は C++20 の共通 DSP とファイルベースの6chシミュレーターを使える。実機調査の第一候補は14インチ M2 Pro/Max（2023年の J414）。14インチ J314 は2021年の M1 Pro/Max。機種ごとの出典、既存保護と実機出力の判定は [上流監査](AUDIT.md) を参照。
+現在は C++20 の共通 DSP を使う6chシミュレーターを macOS アプリと CLI で使える。実機調査の第一候補は14インチ M2 Pro/Max（2023年の J414）。14インチ J314 は2021年の M1 Pro/Max。機種ごとの出典、既存保護と実機出力の判定は [上流監査](AUDIT.md) を参照。
 
-## シミュレーターを試す
+## macOS アプリ
+
+macOS 14以降を対象とし、検証済みのビルドは Apple Silicon 用。Swift 6 と macOS SDK がある環境でビルドする。
+
+```sh
+./app/Packaging/build_app.sh
+open build/SIXBODY.app
+```
+
+起動時はミュート。`Unmute` を押すとファイルに書き出す信号を波形で確認できる。左の行でチャンネルを選び、右で周波数、振幅、位相、ゲイン、遅延、極性、FIRを設定する。`Open PCM…` で48 kHz、6ch float32 LEの生PCMを開き、`Export WAV` で6ch float32 WAVに書き出す。詳しい操作とローカルでの検証方法は [macOS アプリ仕様](docs/10_macos_app.md) を参照。
+
+## CLI を試す
 
 CMake 3.20 以上と C++20 対応のコンパイラ・標準ライブラリが必要。
 
