@@ -24,6 +24,37 @@ bool valid(const ChannelSettings& channel) noexcept {
     return std::ranges::all_of(std::span(channel.fir).first(channel.fir_size),
                                [](float tap) { return std::isfinite(tap); });
 }
+
+double bessel_i0(double x) noexcept {
+    const double quarter = x * x / 4.0;
+    double term = 1.0, sum = 1.0;
+    for (int k = 1; k < 64; ++k) {
+        term *= quarter / (static_cast<double>(k) * k);
+        sum += term;
+        if (term < 1.0e-17 * sum) break;
+    }
+    return sum;
+}
+
+std::array<double, interpolation_taps> interpolation_kernel(double fraction) noexcept {
+    std::array<double, interpolation_taps> taps{};
+    if (fraction == 0.0) {
+        taps[interpolation_latency] = 1.0;
+        return taps;
+    }
+    constexpr double beta = 8.0;
+    const double norm = bessel_i0(beta);
+    double total = 0.0;
+    for (std::size_t k = 0; k < taps.size(); ++k) {
+        const double t = static_cast<double>(k) - static_cast<double>(interpolation_latency) - fraction;
+        const double x = t / (interpolation_taps / 2.0);
+        const double window = bessel_i0(beta * std::sqrt(std::max(0.0, 1.0 - x * x))) / norm;
+        taps[k] = std::sin(std::numbers::pi * t) / (std::numbers::pi * t) * window;
+        total += taps[k];
+    }
+    for (double& tap : taps) tap /= total;
+    return taps;
+}
 } // namespace
 
 std::string_view fault_name(Fault fault) noexcept {
@@ -46,6 +77,11 @@ Simulator::Simulator(const Settings& settings) noexcept : settings_(settings) {
         for (std::size_t channel = 0; channel < channel_names.size(); ++channel) {
             const auto& config = settings_.channels[channel];
             gain_[channel] = std::pow(10.0f, config.gain_db / 20.0f) * static_cast<float>(config.polarity);
+            const double delay = config.delay_samples;
+            offset_[channel] = static_cast<std::size_t>(delay);
+            const double fraction = delay - static_cast<double>(offset_[channel]);
+            kernel_[channel] = interpolation_kernel(fraction);
+            integer_delay_[channel] = fraction == 0.0;
         }
     }
     reset();
@@ -109,13 +145,21 @@ Fault Simulator::process(std::span<const Frame> input, std::span<Frame> output, 
                 if (state.phase >= turn) state.phase -= turn;
             }
 
-            const auto offset = static_cast<std::size_t>(config.delay_samples);
-            const float fraction = config.delay_samples - static_cast<float>(offset);
+            const auto size = state.delay.size();
+            const auto offset = offset_[channel];
             state.delay[state.delay_position] = sample;
-            const auto near = (state.delay_position + state.delay.size() - offset) % state.delay.size();
-            const auto far = (near + state.delay.size() - 1) % state.delay.size();
-            sample = std::lerp(state.delay[near], state.delay[far], fraction);
-            state.delay_position = (state.delay_position + 1) % state.delay.size();
+            if (integer_delay_[channel]) {
+                sample = state.delay[(state.delay_position + size - offset - interpolation_latency) % size];
+            } else {
+                auto index = (state.delay_position + size - offset) % size;
+                double sum = 0.0;
+                for (std::size_t tap = 0; tap < interpolation_taps; ++tap) {
+                    sum += kernel_[channel][tap] * state.delay[index];
+                    index = index == 0 ? size - 1 : index - 1;
+                }
+                sample = static_cast<float>(sum);
+            }
+            state.delay_position = (state.delay_position + 1) % size;
 
             state.fir[state.fir_position] = sample;
             double filtered = 0.0;

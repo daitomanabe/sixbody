@@ -5,12 +5,14 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <numbers>
 #include <limits>
 #include <string_view>
 
 namespace {
 using namespace sixbody;
-using Block = std::array<Frame, 10>;
+using Block = std::array<Frame, 64>;
+constexpr std::size_t latency = interpolation_latency;
 
 void require(bool condition, std::string_view message) {
     if (!condition) {
@@ -32,11 +34,15 @@ void routing() {
     require(simulator.process(input, output, Telemetry::nominal) == Fault::none && silent(output),
             "a newly constructed simulator must be muted");
     require(simulator.set_muted(false), "simulation should accept unmute");
-    require(simulator.process(input, output, Telemetry::nominal) == Fault::none && output == input,
-            "an impulse on each channel must only appear on that output");
+    require(simulator.process(input, output, Telemetry::nominal) == Fault::none,
+            "routing block should process");
+    for (std::size_t frame = 0; frame < output.size(); ++frame) {
+        const Frame expected = frame < latency ? Frame{} : input[frame - latency];
+        require(output[frame] == expected, "an impulse on each channel must only appear on that output, delayed by the latency");
+    }
 }
 
-void dsp() {
+Settings dsp_settings() {
     Settings settings;
     settings.channels[0].delay_samples = 0.5f;
     settings.channels[0].polarity = -1;
@@ -46,9 +52,13 @@ void dsp() {
     settings.channels[1].amplitude = 0.2f;
     settings.channels[1].phase_deg = 90.0f;
     settings.channels[2].gain_db = 6.0f;
-    Simulator simulator(settings);
-    require(simulator.set_muted(false), "valid DSP settings should allow simulation");
-    Block input{}, output{};
+    return settings;
+}
+
+void dsp() {
+    Simulator simulator(dsp_settings()), whole(dsp_settings());
+    require(simulator.set_muted(false) && whole.set_muted(false), "valid DSP settings should allow simulation");
+    Block input{}, output{}, reference{};
     input[0][0] = 0.5f;
     input[0][2] = 1.0f;
     require(simulator.process(std::span(input).first(1), std::span(output).first(1), Telemetry::nominal)
@@ -57,22 +67,54 @@ void dsp() {
     require(simulator.process(std::span(input).subspan(1), std::span(output).subspan(1), Telemetry::nominal)
                 == Fault::none,
             "second block should process");
-    const std::array expected{-0.25f, -0.375f, -0.125f};
+    require(whole.process(input, reference, Telemetry::nominal) == Fault::none, "whole block should process");
+    double sum = 0.0;
     for (std::size_t frame = 0; frame < output.size(); ++frame) {
-        require(output[frame][0] == (frame < expected.size() ? expected[frame] : 0.0f),
-                "fractional delay, polarity and FIR must match across block boundaries");
+        require(output[frame][0] == reference[frame][0], "output must not depend on block boundaries");
+        sum += output[frame][0];
     }
-    require(std::abs(output[0][1] - 0.2f) < 1.0e-6f && output[1][1] < output[0][1],
+    require(std::abs(sum + 0.75) < 1.0e-6, "unit DC gain, FIR sum and polarity must give -0.75");
+    require(std::abs(output[latency][1] - 0.2f) < 1.0e-6f && output[latency + 1][1] < output[latency][1],
             "phase-shifted sine should begin at its peak");
-    require(output[0][2] == 1.0f && simulator.limited_samples() == 1,
+    require(output[latency][2] == 1.0f && simulator.limited_samples() == 1,
             "digital sample ceiling should act after gain");
     require(simulator.process(std::span(input).first(1), std::span(output).first(1), Telemetry::nominal)
                 == Fault::none,
             "seed the delay and FIR history immediately before muting");
     require(simulator.set_muted(true) && simulator.set_muted(false), "mute should be reversible");
     input = {};
-    require(simulator.process(input, output, Telemetry::nominal) == Fault::none && output[0][0] == 0.0f,
+    require(simulator.process(input, output, Telemetry::nominal) == Fault::none &&
+                std::ranges::all_of(output, [](const Frame& frame) { return frame[0] == 0.0f; }),
             "muting must clear the signal history");
+}
+
+void fractional() {
+    constexpr std::array<double, 4> frequency{10000.0, 20000.0, 20000.0, 1000.0};
+    constexpr std::array<double, 4> delay{0.5, 0.5, 0.25, 2047.75};
+    Settings settings;
+    for (std::size_t ch = 0; ch < frequency.size(); ++ch) {
+        settings.channels[ch].frequency_hz = static_cast<float>(frequency[ch]);
+        settings.channels[ch].amplitude = 0.5f;
+        settings.channels[ch].delay_samples = static_cast<float>(delay[ch]);
+    }
+    Simulator simulator(settings);
+    require(simulator.set_muted(false), "fractional settings should be valid");
+    constexpr std::size_t frames = 2600;
+    std::array<Frame, block_frames> silence{}, block{};
+    for (std::size_t start = 0; start < frames; start += block_frames) {
+        const auto count = std::min(block_frames, frames - start);
+        require(simulator.process(std::span(silence).first(count), std::span(block).first(count),
+                                  Telemetry::nominal) == Fault::none, "fractional block should process");
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t n = start + i;
+            for (std::size_t ch = 0; ch < frequency.size(); ++ch) {
+                if (n < static_cast<std::size_t>(delay[ch]) + interpolation_taps) continue;
+                const double expected = 0.5 * std::sin(2.0 * std::numbers::pi * frequency[ch] *
+                                                       (static_cast<double>(n) - latency - delay[ch]) / sample_rate);
+                require(std::abs(block[i][ch] - expected) < 1.0e-3, "sub-sample delay must be band-limited accurate");
+            }
+        }
+    }
 }
 
 void faults() {
@@ -124,6 +166,7 @@ int main(int argc, char** argv) {
     const std::string_view name = argv[1];
     if (name == "routing") routing();
     else if (name == "dsp") dsp();
+    else if (name == "fractional") fractional();
     else if (name == "faults") faults();
     else require(false, "unknown test case");
 }
