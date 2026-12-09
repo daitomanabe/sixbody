@@ -77,6 +77,7 @@ int32_t sb_render(SBSource source, SBTelemetry telemetry, int32_t muted, const S
             report->peak[ch] = result.peak[ch];
             report->rms[ch] = static_cast<float>(result.rms[ch]);
         }
+        write_message(result.input_format, report->input_format, sizeof(report->input_format));
         if (!capture.empty()) {
             for (std::size_t frame = 0; frame < result.frames; ++frame) {
                 std::ranges::copy(capture[frame], preview + frame * channel_names.size());

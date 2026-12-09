@@ -29,6 +29,7 @@ struct RenderReport {
     std::optional<std::uint64_t> fault_frame;
     Fault fault = Fault::none;
     std::size_t limited_samples = 0;
+    std::string input_format; // empty for generated sources
 };
 
 // Capture the first frames of the rendered output in preview, if requested.

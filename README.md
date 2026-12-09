@@ -33,9 +33,15 @@ ctest --test-dir build -R '^sixbody\.' --output-on-failure
 
 # 6ch の独立した正弦波。1ch に分数遅延、2ch に初期位相を設定
 ./build/sixbody-sim --demo tones --unmute --delay-samples 1 0.5 --phase-deg 2 90 --output build/tones.wav
+
+# 1ch の周波数と振幅を変える(--demo tones が必要)
+./build/sixbody-sim --demo tones --unmute --frequency 1 220 --amplitude 1 0.3 --frames 10
+
+# WAV を入力にする。末尾に input_format=wav/6ch/float32 が付く
+./build/sixbody-sim --input build/tones.wav --unmute
 ```
 
-入力は48 kHz、float32 リトルエンディアン、6ch インターリーブの生 PCM を `--input` で指定する。出力は同じ順序の6ch float32 WAVE。論理順は `LW1, LW2, LT, RT, RW1, RW2`。`--output` を省くとピークと RMS の集計のみ表示する。シミュレーターはOSのオーディオデバイスを開かない。CLI の詳細は `--help`、処理の契約は [シミュレーター仕様](docs/09_simulator.md) を参照。
+入力 `--input` は先頭のバイト列で形式を判別する。48 kHz の WAV(整数 16/24/32 bit、float 32/64 bit、1・2・6ch)か、float32 リトルエンディアン6ch インターリーブの生 PCM。1ch は6本すべて、2ch は左を LW1・LW2・LT、右を RT・RW1・RW2 に割り当てる。出力は同じ順序の6ch float32 WAVE。入出力エラー(終了コード `2`)で止まったときは書きかけのファイルを残さない。論理順は `LW1, LW2, LT, RT, RW1, RW2`。`--output` を省くとピークと RMS の集計のみ表示する。シミュレーターはOSのオーディオデバイスを開かない。CLI の詳細は `--help`、処理の契約は [シミュレーター仕様](docs/09_simulator.md) を参照。
 
 ## 読む順番
 1. docs/01_concept.md：企画と成果物

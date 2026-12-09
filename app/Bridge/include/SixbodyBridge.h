@@ -24,6 +24,7 @@ typedef struct {
     uint64_t limited_samples;
     float peak[SB_CHANNELS];
     float rms[SB_CHANNELS];
+    char input_format[64]; // e.g. "wav/2ch/int24"; empty for generated sources
 } SBReport;
 
 typedef enum { SB_TONES, SB_IMPULSE, SB_PCM } SBSource;

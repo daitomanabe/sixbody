@@ -31,6 +31,7 @@ RenderReport render(const RenderRequest& request, std::span<Frame> preview) {
     std::array<Frame, block_frames> pcm{}, rendered{};
     RenderReport report;
     report.frames = frames;
+    if (input) report.input_format = input->format();
     for (std::uint64_t offset = 0; offset < frames;) {
         const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, frames - offset));
         auto source = std::span(pcm).first(count);
