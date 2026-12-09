@@ -56,3 +56,7 @@ ctest --test-dir build -R '^sixbody\.' --output-on-failure
 10. examples：Max / SuperCollider / C++ 利用例（シミュレーション優先）
 
 実機出力に進む条件は [実験ゲート](docs/05_safety.md) を参照。例で使う Max / Ableton / SuperCollider 向け仮想デバイスと OSC サーバーは後続フェーズの設計。
+
+---
+
+Copyright (c) 2026 Daito Manabe
