@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private let instrumentGreen = Color(red: 0.79, green: 0.93, blue: 0.52)
@@ -16,8 +17,9 @@ private let traceColors: [Color] = [
 
 struct StudioView: View {
     @ObservedObject var model: StudioModel
-    let selectPCM: () -> Void
+    let openAudio: () -> Void
     let saveWAV: () -> Void
+    @State private var dropTargeted = false
 
     private var meterState: (String, Color) {
         if model.settings.telemetry != .nominal { return ("FAULT", faultColor) }
@@ -48,6 +50,13 @@ struct StudioView: View {
         .foregroundStyle(Color(white: 0.94))
         .tint(instrumentGreen)
         .preferredColorScheme(.dark)
+        .overlay(Rectangle().strokeBorder(instrumentGreen, lineWidth: 3).opacity(dropTargeted ? 1 : 0)
+            .allowsHitTesting(false))
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first(where: \.isFileURL) else { return false }
+            model.selectFile(url)
+            return true
+        } isTargeted: { dropTargeted = $0 }
     }
 
     private var header: some View {
@@ -93,13 +102,13 @@ struct StudioView: View {
         HStack(spacing: 14) {
             LabelText("INPUT")
             Picker("Input", selection: $model.settings.source) {
-                ForEach(SignalSource.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(SignalSource.allCases) { Text($0.title).tag($0) }
             }
             .labelsHidden()
             .frame(width: 126)
-            Button(action: selectPCM) { Label("Open PCM…", systemImage: "folder") }
+            Button(action: openAudio) { Label("Open Audio…", systemImage: "folder") }
                 .buttonStyle(StudioButton(compact: true))
-                .help("48 kHz, 6-channel interleaved float32 little-endian PCM")
+                .help(audioFormatsText.prefix(1).uppercased() + audioFormatsText.dropFirst() + ". You can also drop a file on the window.")
             if model.settings.source == .pcm, let file = model.settings.input {
                 Text(file.lastPathComponent)
                     .font(.system(size: 12))
@@ -112,7 +121,7 @@ struct StudioView: View {
             if model.settings.source != .pcm {
                 LabelText("WAV LENGTH")
                 Picker("WAV length", selection: $model.duration) {
-                    ForEach([1, 2, 5, 10, 30], id: \.self) { Text("\($0) s").tag($0) }
+                    ForEach(wavLengthOptions, id: \.self) { Text("\($0) s").tag($0) }
                 }
                 .labelsHidden()
                 .frame(width: 68)
@@ -120,7 +129,7 @@ struct StudioView: View {
             Rectangle().fill(divider).frame(width: 1, height: 19)
             LabelText("TELEMETRY")
             Picker("Simulated telemetry", selection: $model.settings.telemetry) {
-                ForEach(TelemetryState.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(TelemetryState.allCases) { Text($0.title).tag($0) }
             }
             .labelsHidden()
             .frame(width: 96)
@@ -148,6 +157,10 @@ struct StudioView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(message)
+                if let url = model.exportedURL {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        .buttonStyle(StudioButton(compact: true))
+                }
             } else {
                 LabelText("FILE OUTPUT ONLY")
             }
@@ -162,7 +175,12 @@ private struct OutputMonitor: View {
 
     private var traces: [Trace] { model.preview?.traces ?? Array(repeating: Trace(), count: channelCount) }
     private var scale: Float { max(0.25, ceil((traces.map(\.peak).max() ?? 0) * 4) / 4) }
-    private var milliseconds: Double { Double(model.preview?.frames ?? 4096) / 48.0 }
+    private var shownFrames: Int { Int(model.preview?.frames ?? UInt64(model.previewFrames)) }
+    private var timeLabel: String {
+        let ms = Double(shownFrames) / 48.0
+        let time = ms >= 1000 ? String(format: "%g s", ms / 1000) : String(format: "%.1f ms", ms)
+        return "\(time) · \(shownFrames) smp"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -172,7 +190,19 @@ private struct OutputMonitor: View {
                 if let limited = model.preview?.limitedSamples, limited > 0 {
                     LabelText("\(limited) LIMITED", color: faultColor)
                 }
-                LabelText(model.pending ? "RENDERING PREVIEW" : String(format: "%.1f MS PREVIEW", milliseconds))
+                Picker("Preview length", selection: $model.previewFrames) {
+                    ForEach(previewOptions, id: \.frames) { Text($0.label).tag($0.frames) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 236)
+                .help("Preview length in samples: " + previewOptions.map { "\($0.frames)" }.joined(separator: ", "))
+                ProgressView().controlSize(.small).scaleEffect(0.6)
+                    .frame(width: 14, height: 14)
+                    .opacity(model.pending ? 1 : 0)
+                    .accessibilityLabel("Rendering preview")
+                    .accessibilityHidden(!model.pending)
             }
             .padding(.horizontal, 15)
             .padding(.top, 14)
@@ -227,7 +257,7 @@ private struct OutputMonitor: View {
                 Color.clear.frame(width: 96, height: 1).accessibilityHidden(true)
                 LabelText("0 ms")
                 Spacer()
-                LabelText(String(format: "%.1f ms", milliseconds))
+                LabelText(timeLabel)
                 Color.clear.frame(width: 154, height: 1).accessibilityHidden(true)
             }
             .padding(.vertical, 8)
@@ -267,9 +297,40 @@ private struct ChannelInspector: View {
                     Text(roles[index]).font(.system(size: 11)).foregroundStyle(secondary)
                 }
                 Spacer(minLength: 10)
-                Button("Reset") { model.settings.channels[index] = ChannelSettings(index) }
-                    .buttonStyle(StudioButton(compact: true))
-                    .accessibilityLabel("Reset channel \(channelNames[index])")
+                HStack(spacing: 6) {
+                    Button("Reset") { model.resetSelected() }
+                        .buttonStyle(StudioButton(compact: true))
+                        .accessibilityLabel("Reset channel \(channelNames[index])")
+                    Menu {
+                        Button("Gain") { model.applyToAll(.gain) }
+                        Button("Delay") { model.applyToAll(.delay) }
+                        Button("Polarity") { model.applyToAll(.polarity) }
+                        Button("FIR Coefficients") { model.applyToAll(.fir) }
+                        Divider()
+                        Button("Frequency") { model.applyToAll(.frequency) }
+                        Button("Amplitude") { model.applyToAll(.amplitude) }
+                        Button("Initial Phase") { model.applyToAll(.phase) }
+                        Divider()
+                        Button("All Settings") { model.applyToAll(.all) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Apply to All")
+                            Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(secondary)
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(panel, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(divider))
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color(white: 0.92))
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Copy this channel's values to all six channels")
+                }
             }
             LabelText("OSCILLATOR")
             VStack(spacing: 7) {
@@ -368,8 +429,21 @@ private struct Waveform: View {
             grid.addLine(to: CGPoint(x: size.width, y: mid))
             context.stroke(grid, with: .color(divider), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             guard !samples.isEmpty, size.width >= 2 else { return }
-            let bins = min(samples.count, max(2, Int(size.width)))
             func y(_ value: Float) -> CGFloat { mid - (mid - 3) * CGFloat(value / scale) }
+            if samples.count > 1, (size.width - 2) / CGFloat(samples.count - 1) >= 3 {
+                var stems = Path()
+                var dots = Path()
+                for (index, value) in samples.enumerated() {
+                    let x = 1 + CGFloat(index) * (size.width - 2) / CGFloat(samples.count - 1)
+                    stems.move(to: CGPoint(x: x, y: mid))
+                    stems.addLine(to: CGPoint(x: x, y: y(value)))
+                    dots.addEllipse(in: CGRect(x: x - 1.8, y: y(value) - 1.8, width: 3.6, height: 3.6))
+                }
+                context.stroke(stems, with: .color(tint.opacity(0.7)), lineWidth: 1)
+                context.fill(dots, with: .color(tint))
+                return
+            }
+            let bins = min(samples.count, max(2, Int(size.width)))
             var curve = Path()
             var envelope = Path()
             for bin in 0..<bins {

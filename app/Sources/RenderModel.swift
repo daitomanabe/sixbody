@@ -3,9 +3,12 @@ import SixbodyBridge
 
 let channelCount = Int(SB_CHANNELS)
 let channelNames = (0..<channelCount).map { String(cString: sb_channel_name(UInt32($0))) }
-let previewFrameCount = 4096
+let defaultPreviewFrames = 4096
+let previewOptions: [(frames: Int, label: String)] = [(64, "1.3 ms"), (512, "10.7 ms"), (4096, "85.3 ms"), (48000, "1 s")]
+let wavLengthOptions = [1, 2, 5, 10, 30]
+let audioFormatsText = "48 kHz WAV (1, 2 or 6 ch; 16/24/32-bit integer or 32/64-bit float) or raw 6-ch float32 LE"
 
-struct ChannelSettings: Equatable, Sendable {
+struct ChannelSettings: Equatable, Sendable, Codable {
     var frequency: Double
     var amplitude = 0.1
     var gain = 0.0
@@ -15,6 +18,20 @@ struct ChannelSettings: Equatable, Sendable {
     var fir = "1"
 
     init(_ index: Int) { frequency = Double(sb_demo_frequency(UInt32(index))) }
+
+    func clamped(index: Int) -> ChannelSettings {
+        func limit(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
+            value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : fallback
+        }
+        var copy = self
+        let defaults = ChannelSettings(index)
+        copy.frequency = limit(frequency, 1...23999, defaults.frequency)
+        copy.amplitude = limit(amplitude, 0...1, defaults.amplitude)
+        copy.gain = limit(gain, -96...24, 0)
+        copy.phase = limit(phase, -360...360, 0)
+        copy.delay = limit(delay, 0...2048, 0)
+        return copy
+    }
 
     var coefficients: [Float]? {
         let parts = fir.split(separator: ",", omittingEmptySubsequences: false)
@@ -40,12 +57,20 @@ struct ChannelSettings: Equatable, Sendable {
     }
 }
 
-enum SignalSource: String, CaseIterable, Identifiable, Sendable {
-    case tones = "Sine waves"
-    case impulse = "Impulses"
-    case pcm = "PCM file"
+// Raw values are the stored session identifiers; `title` is the label shown in the UI.
+enum SignalSource: String, CaseIterable, Identifiable, Sendable, Codable {
+    case tones
+    case impulse
+    case pcm = "file"
 
     var id: Self { self }
+    var title: String {
+        switch self {
+        case .tones: "Sine waves"
+        case .impulse: "Impulses"
+        case .pcm: "Audio file"
+        }
+    }
     var bridgeValue: SBSource {
         switch self {
         case .tones: SB_TONES
@@ -55,12 +80,13 @@ enum SignalSource: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum TelemetryState: String, CaseIterable, Identifiable, Sendable {
-    case nominal = "Nominal"
-    case missing = "Missing"
-    case unsafe = "Unsafe"
+enum TelemetryState: String, CaseIterable, Identifiable, Sendable, Codable {
+    case nominal
+    case missing
+    case unsafe
 
     var id: Self { self }
+    var title: String { rawValue.capitalized }
     var bridgeValue: SBTelemetry {
         switch self {
         case .nominal: SB_NOMINAL
@@ -70,7 +96,7 @@ enum TelemetryState: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct SessionSettings: Equatable, Sendable {
+struct SessionSettings: Equatable, Sendable, Codable {
     var source = SignalSource.tones
     var input: URL?
     var telemetry = TelemetryState.nominal
@@ -81,7 +107,7 @@ struct SessionSettings: Equatable, Sendable {
         if let invalid = channels.firstIndex(where: { $0.coefficients == nil }) {
             return "\(channelNames[invalid]): Enter 1–64 finite FIR coefficients separated by commas."
         }
-        if source == .pcm && input == nil { return "Choose a 48 kHz, 6-channel float32 LE PCM file." }
+        if source == .pcm && input == nil { return "Choose an audio file: \(audioFormatsText)." }
         return nil
     }
 }
@@ -96,7 +122,24 @@ struct RenderResult: Sendable {
     var frames: UInt64 = 0
     var limitedSamples: UInt64 = 0
     var traces = Array(repeating: Trace(), count: channelCount)
+    /// Raw fault id returned by the bridge with status 1 (for example "missing_telemetry").
+    var fault: String?
+    /// Sentence for the footer; set for faults and errors.
     var issue: String?
+
+    static func sentence(forFault id: String) -> String {
+        switch id {
+        case "hardware_requested": "Hardware output is not available in the simulator. Output stays muted."
+        case "invalid_settings": "A channel setting is out of range. Output stays muted."
+        case "invalid_block": "The simulator received an invalid block. Output stays muted."
+        case "nonfinite_signal": "The input contains NaN or infinite samples. Output was muted from that block on."
+        case "missing_telemetry":
+            "Simulated telemetry is missing. Output is latched to silence; set Telemetry to Nominal to resume."
+        case "unsafe_telemetry":
+            "Simulated telemetry reports an unsafe state. Output is latched to silence; set Telemetry to Nominal to resume."
+        default: "Simulator fault: \(id). Output stays muted."
+        }
+    }
 }
 
 enum RenderEngine {
@@ -124,13 +167,14 @@ enum RenderEngine {
             Trace(samples: (0..<framesInMemory).map { samples[$0 * channelCount + channel] },
                   peak: peaks[channel], rms: rms[channel])
         }
+        let fault = status == 0 ? nil : String(cString: message)
         return RenderResult(frames: report.frames, limitedSamples: report.limited_samples, traces: traces,
-                            issue: status == 0 ? nil : String(cString: message))
+                            fault: fault, issue: fault.map(RenderResult.sentence(forFault:)))
     }
 
     static func export(_ settings: SessionSettings, frames: Int, to target: URL) -> String? {
         if settings.source == .pcm && settings.input?.standardizedFileURL == target.standardizedFileURL {
-            return "Choose a destination separate from the PCM source."
+            return "Choose a destination separate from the audio source."
         }
         let temp = target.deletingLastPathComponent().appending(path: ".sixbody-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: temp) }
@@ -143,35 +187,109 @@ enum RenderEngine {
     }
 }
 
+enum ApplyTarget: String, CaseIterable {
+    case gain, delay, polarity, fir, frequency, amplitude, phase, all
+}
+
+private struct PersistedSession: Codable {
+    var settings: SessionSettings
+    var duration: Int
+    var previewFrames: Int
+    var selected: Int
+}
+
 @MainActor
 final class StudioModel: ObservableObject {
+    static let sessionKey = "session.v1"
+
     @Published var settings = SessionSettings() {
         didSet {
             guard settings != oldValue else { return }
             exportMessage = nil
+            exportedURL = nil
             if settings.muted || settings.source != oldValue.source || settings.input != oldValue.input ||
                 settings.telemetry != oldValue.telemetry || settings.validationMessage != nil {
                 preview = nil
             }
+            scheduleSave()
             refresh()
         }
     }
-    @Published var selected = 0
-    @Published var duration: Int = 2
+    @Published var selected = 0 { didSet { if selected != oldValue { scheduleSave() } } }
+    @Published var duration: Int = 2 { didSet { if duration != oldValue { scheduleSave() } } }
+    @Published var previewFrames = defaultPreviewFrames {
+        didSet {
+            guard previewFrames != oldValue else { return }
+            scheduleSave()
+            refresh()
+        }
+    }
     @Published private(set) var preview: RenderResult?
     @Published private(set) var pending = true
     @Published private(set) var exporting = false
     @Published private(set) var exportMessage: String?
+    @Published private(set) var exportedURL: URL?
     @Published private(set) var exportFailed = false
     var onExportFinished: (() -> Void)?
     private var previewTask: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
+    private let persist: Bool
 
     var canExport: Bool {
         !exporting && !pending && settings.validationMessage == nil && settings.telemetry == .nominal &&
             preview?.issue == nil && (preview?.frames ?? 0) > 0
     }
 
-    init() { refresh() }
+    init(persist: Bool = false) {
+        self.persist = persist
+        if persist { restoreSession() }
+        refresh()
+    }
+
+    // MARK: Session memory
+
+    private func restoreSession() {
+        guard let data = UserDefaults.standard.data(forKey: Self.sessionKey),
+              let saved = try? JSONDecoder().decode(PersistedSession.self, from: data),
+              saved.settings.channels.count == channelCount else { return }
+        var restored = saved.settings
+        restored.muted = true
+        restored.telemetry = .nominal
+        restored.channels = restored.channels.enumerated().map { $1.clamped(index: $0) }
+        if let input = restored.input, !FileManager.default.fileExists(atPath: input.path) {
+            restored.input = nil
+            if restored.source == .pcm { restored.source = .tones }
+        }
+        settings = restored
+        duration = wavLengthOptions.contains(saved.duration) ? saved.duration : 2
+        previewFrames = previewOptions.contains { $0.frames == saved.previewFrames } ? saved.previewFrames : defaultPreviewFrames
+        selected = min(max(saved.selected, 0), channelCount - 1)
+    }
+
+    private func scheduleSave() {
+        guard persist else { return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.saveSessionNow()
+        }
+    }
+
+    func saveSessionNow() {
+        guard persist else { return }
+        saveTask?.cancel()
+        var stored = settings
+        stored.muted = true
+        stored.telemetry = .nominal
+        let session = PersistedSession(settings: stored, duration: duration, previewFrames: previewFrames,
+                                       selected: selected)
+        if let data = try? JSONEncoder().encode(session) {
+            UserDefaults.standard.set(data, forKey: Self.sessionKey)
+        }
+    }
+
+    // MARK: Editing
 
     func selectFile(_ url: URL) {
         var new = settings
@@ -180,15 +298,44 @@ final class StudioModel: ObservableObject {
         settings = new
     }
 
+    func resetSelected() { settings.channels[selected] = ChannelSettings(selected) }
+
+    func resetAll() { settings.channels = (0..<channelCount).map(ChannelSettings.init) }
+
+    func applyToAll(_ target: ApplyTarget) {
+        var new = settings
+        let source = new.channels[selected]
+        for index in new.channels.indices where index != selected {
+            switch target {
+            case .gain: new.channels[index].gain = source.gain
+            case .delay: new.channels[index].delay = source.delay
+            case .polarity: new.channels[index].inverted = source.inverted
+            case .fir: new.channels[index].fir = source.fir
+            case .frequency: new.channels[index].frequency = source.frequency
+            case .amplitude: new.channels[index].amplitude = source.amplitude
+            case .phase: new.channels[index].phase = source.phase
+            case .all: new.channels[index] = source
+            }
+        }
+        settings = new
+    }
+
+    func showNotice(_ text: String) {
+        exportMessage = text
+        exportedURL = nil
+        exportFailed = false
+    }
+
     func refresh() {
         previewTask?.cancel()
         let snapshot = settings
+        let frames = previewFrames
         pending = true
         previewTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(45))
             guard !Task.isCancelled else { return }
             let result = await Task.detached(priority: .userInitiated) {
-                RenderEngine.render(snapshot, frames: previewFrameCount)
+                RenderEngine.render(snapshot, frames: frames)
             }.value
             guard !Task.isCancelled else { return }
             self?.preview = result
@@ -197,9 +344,11 @@ final class StudioModel: ObservableObject {
     }
 
     func export(to url: URL, frames override: Int? = nil) async {
+        while pending, let task = previewTask { await task.value }
         guard canExport else { return }
         exporting = true
         exportMessage = nil
+        exportedURL = nil
         exportFailed = false
         let snapshot = settings
         let frames = override ?? duration * Int(SB_SAMPLE_RATE)
@@ -207,6 +356,7 @@ final class StudioModel: ObservableObject {
             RenderEngine.export(snapshot, frames: frames, to: url)
         }.value
         exportMessage = issue ?? "Saved \(url.lastPathComponent)"
+        exportedURL = issue == nil ? url : nil
         exportFailed = issue != nil
         exporting = false
         onExportFinished?()

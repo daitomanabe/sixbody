@@ -32,12 +32,15 @@ struct SixbodyApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-    private let model = StudioModel()
+    private let model: StudioModel
     private let screenshot: URL?
     private var window: NSWindow?
     private var activity: NSObjectProtocol?
 
-    init(screenshot: URL?) { self.screenshot = screenshot }
+    init(screenshot: URL?) {
+        self.screenshot = screenshot
+        model = StudioModel(persist: screenshot == nil)
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         buildMenus()
@@ -49,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
             reason: "Render SIXBODY previews and exports while its window is hidden"
         )
-        let view = StudioView(model: model, selectPCM: { [weak self] in self?.choosePCM() },
+        let view = StudioView(model: model, openAudio: { [weak self] in self?.chooseAudio() },
                               saveWAV: { [weak self] in self?.chooseDestination() })
         let width = screenshot == nil ? 1180 : 1000
         let height = screenshot == nil ? 780 : 728
@@ -60,7 +63,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window.title = "SIXBODY"
         window.contentView = NSHostingView(rootView: view)
         window.contentMinSize = NSSize(width: 1000, height: 728)
-        window.center()
+        if screenshot == nil {
+            // Restores the last frame when one is saved; centers only the first time.
+            let hasSavedFrame = UserDefaults.standard.string(forKey: "NSWindow Frame SIXBODYMain") != nil
+            window.setFrameAutosaveName("SIXBODYMain")
+            if !hasSavedFrame { window.center() }
+        } else {
+            window.center()
+        }
         self.window = window
 
         if let screenshot {
@@ -85,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model.saveSessionNow()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
     }
 
@@ -98,12 +109,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return menu
         }
         let app = addMenu("SIXBODY")
+        app.addItem(withTitle: "About SIXBODY", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                    keyEquivalent: "")
+        app.addItem(.separator())
         app.addItem(withTitle: "Hide SIXBODY", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),
+                                     keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Quit SIXBODY", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let file = addMenu("File")
-        file.addItem(withTitle: "Open PCM…", action: #selector(choosePCM), keyEquivalent: "o").target = self
+        file.addItem(withTitle: "Open Audio…", action: #selector(chooseAudio), keyEquivalent: "o").target = self
         file.addItem(withTitle: "Export WAV…", action: #selector(chooseDestination), keyEquivalent: "s").target = self
         file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -117,21 +135,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        let copyCLI = edit.addItem(withTitle: "Copy CLI Command", action: #selector(copyCLICommand), keyEquivalent: "c")
+        copyCLI.keyEquivalentModifierMask = [.command, .option]
+        copyCLI.target = self
+
+        let signal = addMenu("Signal")
+        let mute = signal.addItem(withTitle: "Unmute", action: #selector(toggleMute), keyEquivalent: "m")
+        mute.keyEquivalentModifierMask = [.command, .shift]
+        mute.target = self
+        signal.addItem(.separator())
+        for index in 0..<channelCount {
+            let item = signal.addItem(withTitle: channelNames[index], action: #selector(selectChannel(_:)),
+                                      keyEquivalent: String(index + 1))
+            item.tag = index
+            item.target = self
+        }
+        signal.addItem(.separator())
+        signal.addItem(withTitle: "Reset Channel", action: #selector(resetChannel), keyEquivalent: "").target = self
+        signal.addItem(withTitle: "Reset All Channels…", action: #selector(resetAllChannels), keyEquivalent: "").target = self
+
+        let windowMenu = addMenu("Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "SIXBODY", action: #selector(showMainWindow), keyEquivalent: "0").target = self
+        NSApp.windowsMenu = windowMenu
         NSApp.mainMenu = main
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(chooseDestination) {
-            return model.canExport && window?.isVisible == true && window?.attachedSheet == nil
-        }
-        return window?.isVisible == true && window?.attachedSheet == nil
+        let action = menuItem.action
+        if action == #selector(showMainWindow) { return true }
+        if action == #selector(toggleMute) { menuItem.title = model.settings.muted ? "Unmute" : "Mute" }
+        if action == #selector(selectChannel(_:)) { menuItem.state = model.selected == menuItem.tag ? .on : .off }
+        guard window?.isVisible == true && window?.attachedSheet == nil else { return false }
+        if action == #selector(chooseDestination) { return model.canExport }
+        if action == #selector(copyCLICommand) { return model.settings.validationMessage == nil }
+        return true
     }
 
-    @objc private func choosePCM() {
+    @objc private func showMainWindow() { window?.makeKeyAndOrderFront(nil) }
+
+    @objc private func toggleMute() { model.settings.muted.toggle() }
+
+    @objc private func selectChannel(_ sender: NSMenuItem) { model.selected = sender.tag }
+
+    @objc private func resetChannel() { model.resetSelected() }
+
+    @objc private func resetAllChannels() {
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Reset all channels?"
+        alert.informativeText = "All six channels return to their default oscillator and signal-path settings."
+        alert.addButton(withTitle: "Reset All")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn { self?.model.resetAll() }
+        }
+    }
+
+    @objc private func copyCLICommand() {
+        guard let command = CLICommand.build(model.settings, wavSeconds: model.duration) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        model.showNotice("Copied CLI command")
+    }
+
+    @objc private func chooseAudio() {
         guard let window, window.attachedSheet == nil else { return }
         let panel = NSOpenPanel()
-        panel.title = "Open six-channel PCM"
-        panel.message = "48 kHz, float32 little-endian, interleaved in SIXBODY channel order."
+        panel.title = "Open audio file"
+        panel.message = "Choose \(audioFormatsText)."
         panel.canChooseDirectories = false
         panel.beginSheetModal(for: window) { [weak self] response in
             if response == .OK, let url = panel.url { self?.model.selectFile(url) }
@@ -140,6 +215,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func chooseDestination() {
         guard model.canExport, let window, window.attachedSheet == nil else { return }
+        guard model.settings.muted else { presentSavePanel(); return }
+        let alert = NSAlert()
+        alert.messageText = "Output is muted"
+        alert.informativeText = "A WAV exported now would be silent. Unmute to export the simulated signal."
+        alert.addButton(withTitle: "Unmute and Export…")
+        alert.addButton(withTitle: "Export Silent WAV…")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            switch response {
+            case .alertFirstButtonReturn:
+                self.model.settings.muted = false
+                DispatchQueue.main.async { self.presentSavePanel() }
+            case .alertSecondButtonReturn:
+                DispatchQueue.main.async { self.presentSavePanel() }
+            default: break
+            }
+        }
+    }
+
+    private func presentSavePanel() {
+        guard let window, window.attachedSheet == nil else { return }
         let panel = NSSavePanel()
         panel.title = "Export six-channel WAV"
         panel.allowedContentTypes = [.wav]
@@ -173,9 +270,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             try require(model.preview?.traces[1].samples[1] == 0.25 && model.preview?.traces[1].samples[0] == 0,
                         "second channel routing")
 
+            try require(CLICommand.build(model.settings, wavSeconds: model.duration) ==
+                        "./build/sixbody-sim --demo impulse --frames 96000 --unmute --delay-samples 1 0.5 --polarity 1 -1 --fir 1 1,0.5 --output sixbody.wav",
+                        "CLI command")
+            model.previewFrames = 64
+            try await waitForPreview()
+            try require(model.preview?.frames == 64, "64-frame preview")
+            model.previewFrames = defaultPreviewFrames
+            try await waitForPreview()
+
             model.settings.telemetry = .missing
             try await waitForPreview()
-            try require(model.preview?.issue == "missing_telemetry" &&
+            try require(model.preview?.fault == "missing_telemetry" &&
                         model.preview?.traces.allSatisfy { $0.peak == 0 } == true && !model.canExport,
                         "fault mute and export state")
             model.settings.telemetry = .nominal
