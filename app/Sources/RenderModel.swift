@@ -124,8 +124,25 @@ struct RenderResult: Sendable {
     var traces = Array(repeating: Trace(), count: channelCount)
     /// Raw fault id returned by the bridge with status 1 (for example "missing_telemetry").
     var fault: String?
+    /// Raw input description from the bridge, e.g. "wav/2ch/int24"; nil for generated sources.
+    var inputFormat: String?
     /// Sentence for the footer; set for faults and errors.
     var issue: String?
+
+    /// Compact label such as "WAV · 2 ch · int24 → 6 ch" and the channel mapping for help text.
+    var inputFormatDisplay: (text: String, mapping: String)? {
+        guard let inputFormat else { return nil }
+        let parts = inputFormat.split(separator: "/").map(String.init)
+        guard parts.count == 3, let channels = Int(parts[1].dropLast(2)) else { return (inputFormat, "") }
+        let kind = parts[0] == "wav" ? "WAV" : "Raw"
+        let mapping = switch channels {
+        case 1: "Copied to all six channels"
+        case 2: "Left feeds LW1, LW2, LT; right feeds RT, RW1, RW2"
+        default: "File order: LW1, LW2, LT, RT, RW1, RW2"
+        }
+        let expand = channels == 6 ? "" : " → 6 ch"
+        return ("\(kind) · \(channels) ch · \(parts[2])\(expand)", mapping)
+    }
 
     static func sentence(forFault id: String) -> String {
         switch id {
@@ -168,8 +185,11 @@ enum RenderEngine {
                   peak: peaks[channel], rms: rms[channel])
         }
         let fault = status == 0 ? nil : String(cString: message)
+        let format = withUnsafeBytes(of: report.input_format) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
         return RenderResult(frames: report.frames, limitedSamples: report.limited_samples, traces: traces,
-                            fault: fault, issue: fault.map(RenderResult.sentence(forFault:)))
+                            fault: fault, inputFormat: format.isEmpty ? nil : format, issue: fault.map(RenderResult.sentence(forFault:)))
     }
 
     static func export(_ settings: SessionSettings, frames: Int, to target: URL) -> String? {

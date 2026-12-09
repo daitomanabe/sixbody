@@ -14,7 +14,7 @@ macOS 14以降を対象とし、検証済みのビルドは Apple Silicon 用。
 open build/SIXBODY.app
 ```
 
-起動時はミュート。`Unmute` を押すとファイルに書き出す信号を波形で確認できる。左の行でチャンネルを選び、右で周波数、振幅、位相、ゲイン、遅延、極性、FIRを設定する。`Open PCM…` で48 kHz、6ch float32 LEの生PCMを開き、`Export WAV` で6ch float32 WAVに書き出す。詳しい操作とローカルでの検証方法は [macOS アプリ仕様](docs/10_macos_app.md) を参照。
+起動時はミュート。`Unmute` を押すとファイルに書き出す信号を波形で確認できる。左の行でチャンネルを選び、右で周波数、振幅、位相、ゲイン、遅延、極性、FIRを設定する。`Open Audio…`（またはウィンドウへのドロップ）で48 kHz の WAV（1/2/6ch）か6ch float32 LE の生PCMを開き、`Export WAV` で6ch float32 WAVに書き出す。表示長の切り替え、現在の設定を再現する `Copy CLI Command`、ミュートで始まる前回設定の復元もある。詳しい操作とローカルでの検証方法は [macOS アプリ仕様](docs/10_macos_app.md) を参照。
 
 ## CLI を試す
 

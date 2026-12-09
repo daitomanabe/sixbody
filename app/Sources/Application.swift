@@ -316,6 +316,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             try require(model.preview?.frames == 10 && model.preview?.traces[0].samples[1] == -0.1875 &&
                         model.preview?.traces[5].samples[5] == 0.25, "PCM import previews the original samples")
 
+            model.selectFile(wav)
+            try await waitForPreview()
+            try require(model.preview?.frames == 10 && model.preview?.traces[0].samples[1] == -0.1875 &&
+                        model.preview?.traces[5].samples[5] == 0.25 && model.preview?.inputFormat == "wav/6ch/float32",
+                        "WAV import previews the original samples")
+
             model.settings = SessionSettings()
             model.settings.muted = false
             try await waitForPreview()

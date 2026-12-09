@@ -116,6 +116,15 @@ struct StudioView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(file.lastPathComponent)
+                    .layoutPriority(0)
+                if let format = model.preview?.inputFormatDisplay {
+                    Text(format.text)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(secondary)
+                        .fixedSize()
+                        .layoutPriority(1)
+                        .help(format.mapping)
+                }
             }
             Spacer(minLength: 6)
             if model.settings.source != .pcm {
