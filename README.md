@@ -57,6 +57,6 @@ ctest --test-dir build -R '^sixbody\.' --output-on-failure
 
 実機出力に進む条件は [実験ゲート](docs/05_safety.md) を参照。例で使う Max / Ableton / SuperCollider 向け仮想デバイスと OSC サーバーは後続フェーズの設計。
 
----
+## ライセンス
 
-Copyright (c) 2026 Daito Manabe
+MIT。全文は [LICENSE](LICENSE) を参照。Copyright (c) 2026 Daito Manabe
